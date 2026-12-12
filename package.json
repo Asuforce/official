@@ -9,8 +9,8 @@
     "preview": "vite preview"
   },
   "devDependencies": {
-    "typescript": "^5.8.3",
-    "vite": "^8.1.6"
+    "typescript": "5.9.3",
+    "vite": "8.1.6"
   },
   "dependencies": {
     "@asuforce/tintwork": "github:Asuforce/tintwork#v0.1.1"
