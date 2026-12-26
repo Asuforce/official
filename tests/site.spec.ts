@@ -1,0 +1,427 @@
+import { expect, test, type Page } from '@playwright/test'
+
+async function scrollToY(page: Page, y: number): Promise<void> {
+  await page.evaluate((top) => {
+    window.scrollTo({ top, behavior: 'instant' })
+  }, y)
+}
+
+async function scrollSectionToMidpoint(page: Page, id: string): Promise<void> {
+  await page.evaluate((sectionId) => {
+    const el = document.getElementById(sectionId)
+    if (!el) throw new Error(`Section #${sectionId} not found`)
+    const rect = el.getBoundingClientRect()
+    const targetTop = Math.max(0, window.scrollY + rect.top - window.innerHeight * 0.25)
+    window.scrollTo({ top: targetTop, behavior: 'instant' })
+  }, id)
+}
+
+async function scrollToBottom(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' })
+  })
+}
+
+async function getCssColor(page: Page, value: string): Promise<string> {
+  return page.evaluate((colorExpr) => {
+    const probe = document.createElement('span')
+    probe.style.color = colorExpr
+    document.body.appendChild(probe)
+    const color = getComputedStyle(probe).color
+    probe.remove()
+    return color
+  }, value)
+}
+
+async function getGhostLandingMetrics(page: Page) {
+  return page.evaluate(() => {
+    const ghost = document.querySelector<HTMLElement>('.ghost-follow')
+    const moon = document.querySelector<HTMLElement>('.moon')
+    const mark = document.querySelector<HTMLElement>('.moon-mark')
+    if (!ghost || !moon || !mark) throw new Error('Ghost or moon element missing')
+
+    const ghostRect = ghost.getBoundingClientRect()
+    const moonRect = moon.getBoundingClientRect()
+    const landY = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--land-y'))
+    const expectedBottom = moonRect.top + landY + 16
+    const ghostStyle = getComputedStyle(ghost)
+    const markStyle = getComputedStyle(mark)
+
+    return {
+      ghostBottom: ghostRect.bottom,
+      expectedBottom,
+      diff: Math.abs(ghostRect.bottom - expectedBottom),
+      ghostOpacity: parseFloat(ghostStyle.opacity),
+      ghostZIndex: Number(ghostStyle.zIndex) || 0,
+      markOpacity: parseFloat(markStyle.opacity),
+    }
+  })
+}
+
+test.describe('layout and asset health', () => {
+  const viewports = [
+    { name: 'mobile', width: 390, height: 844 },
+    { name: 'tablet', width: 820, height: 1024 },
+    { name: 'desktop', width: 1440, height: 900 },
+  ] as const
+
+  for (const vp of viewports) {
+    for (const colorScheme of ['dark', 'light'] as const) {
+      test(`${vp.name} (${colorScheme}): no errors, no horizontal overflow, starfield visible`, async ({ page }) => {
+        const errors: string[] = []
+        page.on('console', (msg) => {
+          if (msg.type() === 'error') errors.push(`console: ${msg.text()}`)
+        })
+        page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`))
+        page.on('response', (res) => {
+          if (res.status() >= 400) errors.push(`http ${res.status()}: ${res.url()}`)
+        })
+
+        await page.emulateMedia({ colorScheme })
+        await page.setViewportSize({ width: vp.width, height: vp.height })
+        await page.goto('/')
+
+        await expect(page.locator('.hero-lead')).toBeVisible()
+        await expect(page.locator('#nav-links .nav-link')).toHaveCount(5)
+
+        const layout = await page.evaluate(() => {
+          const star = document.querySelector<SVGSVGElement>('.starfield')
+          const starRect = star?.getBoundingClientRect()
+          return {
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+            starVisible: Boolean(star && getComputedStyle(star).display !== 'none'),
+            starCount: star?.querySelectorAll('circle').length ?? 0,
+            starWidth: starRect?.width ?? 0,
+            starHeight: starRect?.height ?? 0,
+          }
+        })
+
+        expect(layout.scrollWidth).toBeLessThanOrEqual(layout.innerWidth)
+        expect(layout.starVisible).toBe(true)
+        expect(layout.starCount).toBe(190)
+        expect(layout.starWidth).toBeGreaterThanOrEqual(vp.width - 1)
+        expect(layout.starHeight).toBeGreaterThanOrEqual(vp.height - 1)
+        expect(errors).toEqual([])
+      })
+    }
+  }
+})
+
+test.describe('theme toggle, persistence, and CSS theme reaction', () => {
+  test('follows OS color scheme, toggles, persists across reload, updates starfield, keeps footer dark', async ({ page }) => {
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto('/')
+
+    const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor)
+    const darkStarFill = await page.locator('.starfield').evaluate((el) => getComputedStyle(el).fill)
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+    expect(darkStarFill).toBe('rgb(255, 255, 255)')
+
+    await page.locator('#theme-toggle').click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+
+    const lightBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor)
+    const lightStarStyle = await page.locator('.starfield').evaluate((el) => {
+      const s = getComputedStyle(el)
+      return { fill: s.fill, opacity: parseFloat(s.opacity) }
+    })
+    expect(lightBg).not.toBe(darkBg)
+    expect(lightStarStyle.fill).toBe('rgb(0, 0, 0)')
+    expect(lightStarStyle.opacity).toBeCloseTo(0.55, 2)
+
+    const themeColor = await page.locator('meta[name="theme-color"]').getAttribute('content')
+    expect(themeColor).toBe(lightBg)
+
+    const footerBg = await page.evaluate(() => {
+      const footer = document.querySelector('footer')
+      if (!footer) throw new Error('footer missing')
+      return getComputedStyle(footer).backgroundColor
+    })
+    const rgb = footerBg.match(/\d+/g)?.map(Number) ?? []
+    expect(rgb.length).toBeGreaterThanOrEqual(3)
+    expect(Math.max(rgb[0], rgb[1], rgb[2])).toBeLessThan(40)
+
+    await page.reload()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+    expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(lightBg)
+  })
+
+  test('starts in light theme when OS prefers light and no storage value is set', async ({ page }) => {
+    await page.emulateMedia({ colorScheme: 'light' })
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto('/')
+
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+  })
+})
+
+test.describe('navigation docking and active section highlight', () => {
+  test('desktop nav docks to the left after hero and undocks at top', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto('/')
+
+    const topRect = await page.locator('#site-nav').boundingBox()
+    expect(topRect).not.toBeNull()
+    expect(topRect!.width).toBeGreaterThan(800)
+    expect(topRect!.height).toBeLessThan(80)
+
+    await scrollSectionToMidpoint(page, 'skills')
+    await expect.poll(async () => (await page.locator('#site-nav').boundingBox())?.width ?? 9999).toBeLessThan(200)
+
+    const dockedRect = await page.locator('#site-nav').boundingBox()
+    expect(dockedRect!.height).toBeGreaterThan(250)
+    expect(dockedRect!.x).toBeLessThan(40)
+
+    await scrollToY(page, 0)
+    await expect.poll(async () => (await page.locator('#site-nav').boundingBox())?.width ?? 0).toBeGreaterThan(800)
+  })
+
+  test('mobile nav stays fixed as a bottom bar with all links inside viewport', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/')
+
+    await scrollSectionToMidpoint(page, 'works')
+
+    const navRect = await page.locator('#site-nav').boundingBox()
+    expect(navRect).not.toBeNull()
+    expect(navRect!.y + navRect!.height).toBeGreaterThanOrEqual(820)
+    expect(navRect!.width).toBeLessThanOrEqual(390)
+
+    const linkBoxes = await page.locator('#nav-links .nav-link').evaluateAll((els) =>
+      els.map((el) => {
+        const r = el.getBoundingClientRect()
+        return { left: r.left, right: r.right, top: r.top }
+      }),
+    )
+    expect(linkBoxes).toHaveLength(5)
+    for (const box of linkBoxes) {
+      expect(box.left).toBeGreaterThanOrEqual(0)
+      expect(box.right).toBeLessThanOrEqual(390)
+    }
+  })
+
+  test('highlights active nav link across downward and upward scroll, and preserves hover contrast', async ({ page }) => {
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto('/')
+
+    const activeColor = await getCssColor(page, 'var(--nav-current)')
+    const hoverColor = await getCssColor(page, 'var(--nav-hover)')
+
+    const assertActiveLink = async (expectedHref: string) => {
+      await expect
+        .poll(async () =>
+          page.locator('#nav-links .nav-link').evaluateAll(
+            (links, color) =>
+              links
+                .filter((el) => getComputedStyle(el).color === color)
+                .map((el) => el.getAttribute('href')),
+            activeColor,
+          ),
+        )
+        .toEqual([expectedHref])
+    }
+
+    await assertActiveLink('#about')
+
+    // Hovering an inactive link uses hover color; hovering the active link stays current color
+    await page.locator('#nav-links .nav-link[href="#works"]').hover()
+    await expect
+      .poll(() => page.locator('#nav-links .nav-link[href="#works"]').evaluate((el) => getComputedStyle(el).color))
+      .toBe(hoverColor)
+
+    await page.locator('#nav-links .nav-link[href="#about"]').hover()
+    await expect
+      .poll(() => page.locator('#nav-links .nav-link[href="#about"]').evaluate((el) => getComputedStyle(el).color))
+      .toBe(activeColor)
+    await page.mouse.move(700, 450)
+
+    await scrollSectionToMidpoint(page, 'skills')
+    await assertActiveLink('#skills')
+
+    await scrollSectionToMidpoint(page, 'works')
+    await assertActiveLink('#works')
+
+    await scrollSectionToMidpoint(page, 'career')
+    await assertActiveLink('#career')
+
+    await scrollToBottom(page)
+    await assertActiveLink('#links')
+
+    // Upward scroll returns cleanly to earlier sections
+    await scrollSectionToMidpoint(page, 'works')
+    await assertActiveLink('#works')
+
+    await scrollToY(page, 0)
+    await assertActiveLink('#about')
+  })
+
+  test('active nav link highlight still works under prefers-reduced-motion', async ({ page }) => {
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto('/')
+
+    const activeColor = await getCssColor(page, 'var(--nav-current)')
+
+    const getActiveHrefs = () =>
+      page.locator('#nav-links .nav-link').evaluateAll(
+        (links, color) =>
+          links
+            .filter((el) => getComputedStyle(el).color === color)
+            .map((el) => el.getAttribute('href')),
+        activeColor,
+      )
+
+    await expect.poll(getActiveHrefs).toEqual(['#about'])
+
+    await scrollSectionToMidpoint(page, 'works')
+    await expect.poll(getActiveHrefs).toEqual(['#works'])
+
+    await scrollToBottom(page)
+    await expect.poll(getActiveHrefs).toEqual(['#links'])
+  })
+})
+
+test.describe('ghost choreography, moon landing, gaze, and rule reveal', () => {
+  test('ghost transitions across hero, side lane, and lands accurately on the moon (desktop)', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto('/')
+
+    await expect
+      .poll(async () =>
+        page.locator('.ghost-follow').evaluate((el) => ({
+          opacity: parseFloat(getComputedStyle(el).opacity),
+        })),
+      )
+      .toEqual({ opacity: expect.closeTo(0.2, 1) })
+
+    await scrollSectionToMidpoint(page, 'works')
+    await expect
+      .poll(
+        async () =>
+          page.locator('.ghost-follow').evaluate((el) => ({
+            opacity: parseFloat(getComputedStyle(el).opacity),
+          })),
+        { timeout: 3000 },
+      )
+      .toEqual({ opacity: expect.closeTo(1, 1) })
+
+    const sideBox = await page.locator('.ghost-follow').boundingBox()
+    expect(sideBox!.x).toBeGreaterThan(1440 * 0.75)
+
+    // Rule reveal reaches full scale once in view
+    const ruleMatrix = await page
+      .locator('#works .entry.row')
+      .first()
+      .evaluate((el) => getComputedStyle(el, '::before').transform)
+    expect(ruleMatrix === 'none' || ruleMatrix.startsWith('matrix(1,')).toBe(true)
+
+    await scrollToBottom(page)
+    await expect
+      .poll(async () => (await getGhostLandingMetrics(page)).diff, { timeout: 3500 })
+      .toBeLessThan(12)
+
+    await expect
+      .poll(async () => (await getGhostLandingMetrics(page)).markOpacity, { timeout: 3500 })
+      .toBeGreaterThan(0.8)
+
+    const landed = await getGhostLandingMetrics(page)
+    expect(landed.ghostOpacity).toBeGreaterThan(0.9)
+    expect(landed.ghostZIndex).toBeGreaterThanOrEqual(3)
+
+    // Gaze stops moving the pupils once landed on the moon
+    const getPupilCenterX = () =>
+      page.locator('.ghost-pupil').evaluate((el) => {
+        const r = el.getBoundingClientRect()
+        return r.left + r.width / 2
+      })
+
+    await page.mouse.move(100, 450)
+    await page.waitForTimeout(450)
+    const landedLeftX = await getPupilCenterX()
+
+    await page.mouse.move(1430, 450)
+    await page.waitForTimeout(450)
+    const landedRightX = await getPupilCenterX()
+
+    expect(Math.abs(landedRightX - landedLeftX)).toBeLessThan(0.5)
+  })
+
+  test('ghost lands accurately on the moon on tablet and mobile', async ({ page }) => {
+    for (const vp of [
+      { width: 820, height: 1024 },
+      { width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize(vp)
+      await page.goto('/')
+      await scrollToBottom(page)
+
+      await expect
+        .poll(async () => (await getGhostLandingMetrics(page)).diff, { timeout: 3500 })
+        .toBeLessThan(12)
+
+      const landed = await getGhostLandingMetrics(page)
+      expect(landed.ghostOpacity).toBeGreaterThan(0.9)
+    }
+  })
+
+  test('hides landed ghost and moon mark on short viewports (max-height: 520px)', async ({ page }) => {
+    await page.setViewportSize({ width: 900, height: 500 })
+    await page.goto('/')
+    await scrollToBottom(page)
+
+    await expect
+      .poll(async () => (await getGhostLandingMetrics(page)).ghostOpacity)
+      .toBeLessThan(0.05)
+
+    const markDisplay = await page.locator('.moon-mark').evaluate((el) => getComputedStyle(el).display)
+    expect(markDisplay).toBe('none')
+  })
+
+  test('ghost pupils track pointer movement', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto('/')
+    await scrollSectionToMidpoint(page, 'skills')
+
+    const getPupilCenterX = () =>
+      page.locator('.ghost-pupil').evaluate((el) => {
+        const r = el.getBoundingClientRect()
+        return r.left + r.width / 2
+      })
+
+    await page.mouse.move(100, 450)
+    await page.waitForTimeout(450)
+    const leftX = await getPupilCenterX()
+
+    await page.mouse.move(1430, 450)
+    await page.waitForTimeout(450)
+    const rightX = await getPupilCenterX()
+
+    expect(rightX).toBeGreaterThan(leftX + 2)
+  })
+
+  test('reduced motion disables pupil pointer tracking', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto('/')
+    await scrollSectionToMidpoint(page, 'skills')
+
+    const getPupilCenterX = () =>
+      page.locator('.ghost-pupil').evaluate((el) => {
+        const r = el.getBoundingClientRect()
+        return r.left + r.width / 2
+      })
+
+    await page.mouse.move(100, 450)
+    await page.waitForTimeout(150)
+    const leftX = await getPupilCenterX()
+
+    await page.mouse.move(1430, 450)
+    await page.waitForTimeout(150)
+    const rightX = await getPupilCenterX()
+
+    expect(Math.abs(rightX - leftX)).toBeLessThan(0.5)
+  })
+})

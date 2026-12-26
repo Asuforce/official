@@ -15,7 +15,6 @@ function initTheme(): void {
     root.setAttribute('data-theme', theme)
     toggle?.setAttribute('aria-label', theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme')
     meta?.setAttribute('content', getComputedStyle(document.body).backgroundColor)
-    window.dispatchEvent(new Event('themechange'))
   }
 
   apply(root.getAttribute('data-theme') === 'light' ? 'light' : 'dark')
@@ -31,58 +30,49 @@ function initTheme(): void {
   })
 }
 
-function initNav(): void {
-  const navLinks = document.querySelectorAll<HTMLAnchorElement>('.nav-link')
-  const sections = document.querySelectorAll<HTMLElement>('section[id]')
-  const pageEnd = document.getElementById('page-end')
-  const lastId = sections[sections.length - 1]?.id
-  let midId = sections[0]?.id
-  let atEnd = false
+function initNavDock(): void {
+  const nav = document.querySelector<HTMLElement>('#site-nav')
+  const skills = document.querySelector<HTMLElement>('#skills')
+  if (!nav || !skills) return
 
-  const ghost = document.querySelector<HTMLElement>('.ghost-follow')
-  const moon = document.querySelector<HTMLElement>('.moon')
+  let docked = false
+  let animation: Animation | undefined
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)')
 
-  const render = (): void => {
-    const activeId = atEnd ? lastId : midId
-    navLinks.forEach((link) => {
-      const current = link.getAttribute('href') === `#${activeId}`
-      link.classList.toggle('is-active', current)
-      if (current) link.setAttribute('aria-current', 'location')
-      else link.removeAttribute('aria-current')
-    })
-    if (ghost && activeId) ghost.dataset.pose = atEnd ? 'moon' : activeId
-    moon?.classList.toggle('is-landed', atEnd)
-  }
-
-  // Active link: the section crossing the vertical midpoint of the viewport
-  const mid = new IntersectionObserver(
-    (entries) => {
-      for (const entry of entries) {
-        if (entry.isIntersecting) midId = entry.target.id
-      }
-      render()
-    },
-    { rootMargin: '-50% 0px -50% 0px', threshold: 0 },
-  )
-  sections.forEach((section) => mid.observe(section))
-  const syncScroll = (): void => {
-    atEnd = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 3
-    for (const section of Array.from(sections)) {
-      if (section.getBoundingClientRect().top <= window.innerHeight * 0.5) midId = section.id
+  const setDock = (next: boolean, animate = true): void => {
+    if (next === docked && nav.classList.contains('docked') === next) return
+    animation?.cancel()
+    const from = nav.getBoundingClientRect()
+    docked = next
+    nav.classList.toggle('docked', next)
+    const to = nav.getBoundingClientRect()
+    if (animate && !reduce.matches && window.innerWidth > 640) {
+      animation = nav.animate(
+        [
+          {
+            transform: `translate(${from.x - to.x}px, ${from.y - to.y}px) scale(${from.width / to.width}, ${from.height / to.height})`,
+            opacity: 0.65,
+          },
+          { transform: 'none', opacity: 1 },
+        ],
+        { duration: 240, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' },
+      )
     }
-    render()
   }
-  window.addEventListener('scroll', syncScroll, { passive: true })
-  syncScroll()
 
-
-  // At the very bottom the last section can no longer reach the midpoint; the end of the page coming into view marks it
-  if (pageEnd) {
-    new IntersectionObserver(([entry]) => {
-      atEnd = entry.isIntersecting
-      render()
-    }).observe(pageEnd)
+  const sync = (animate = true): void => {
+    if (window.innerWidth <= 640) {
+      setDock(false, false)
+      return
+    }
+    const threshold = skills.getBoundingClientRect().top + window.scrollY
+    setDock(window.scrollY >= threshold - window.innerHeight * 0.55, animate)
   }
+
+  window.addEventListener('scroll', () => sync(), { passive: true })
+  window.addEventListener('resize', () => sync(false), { passive: true })
+  window.addEventListener('hashchange', () => sync())
+  sync(false)
 }
 
 function initGaze(): void {
@@ -91,7 +81,6 @@ function initGaze(): void {
 
   const reach = 7
   window.addEventListener('pointermove', (e) => {
-    if (ghost.dataset.pose === 'moon') return
     const box = ghost.getBoundingClientRect()
     const dx = e.clientX - (box.left + box.width / 2)
     const dy = e.clientY - (box.top + box.height / 2)
@@ -102,121 +91,6 @@ function initGaze(): void {
   }, { passive: true })
 }
 
-function initMobileMenu(): void {
-  const toggle = document.getElementById('menu-toggle')
-  const menu = document.getElementById('nav-links')
-
-  if (!toggle || !menu) return
-
-  const close = (): void => {
-    toggle.setAttribute('aria-expanded', 'false')
-    menu.classList.remove('is-open')
-  }
-
-  const open = (): void => {
-    toggle.setAttribute('aria-expanded', 'true')
-    menu.classList.add('is-open')
-  }
-
-  toggle.addEventListener('click', () => {
-    const expanded = toggle.getAttribute('aria-expanded') === 'true'
-    expanded ? close() : open()
-  })
-
-  // Close on Escape
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && toggle.getAttribute('aria-expanded') === 'true') {
-      close()
-      toggle.focus()
-    }
-  })
-
-  // Close links click
-  menu.querySelectorAll<HTMLAnchorElement>('a').forEach((link) => {
-    link.addEventListener('click', close)
-  })
-
-  // Reset on resize to desktop
-  window.addEventListener('resize', () => {
-    if (window.innerWidth > 640) close()
-  }, { passive: true })
-}
-
-function initReveal(): void {
-  const targets = document.querySelectorAll<HTMLElement>('[data-reveal]')
-
-  targets.forEach((el) => {
-    const siblings = el.parentElement?.querySelectorAll(':scope > [data-reveal]')
-    el.style.setProperty('--i', String(siblings ? Array.prototype.indexOf.call(siblings, el) : 0))
-  })
-
-  const observer = new IntersectionObserver(
-    (entries) => {
-      for (const entry of entries) {
-        if (!entry.isIntersecting) continue
-        entry.target.classList.add('is-visible')
-        observer.unobserve(entry.target)
-      }
-    },
-    { threshold: 0.12, rootMargin: '0px 0px -40px 0px' },
-  )
-
-  targets.forEach((el) => observer.observe(el))
-}
-
-function initStars(): void {
-  const canvas = document.querySelector<HTMLCanvasElement>('.starfield')
-  const ctx = canvas?.getContext('2d')
-  if (!canvas || !ctx) return
-
-  // Fixed seed and normalized coordinates keep the sky identical across loads and resizes
-  let seed = 0x9e3779b9
-  const random = (): number => {
-    seed = (seed + 0x6d2b79f5) | 0
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-  }
-
-  const stars = Array.from({ length: 190 }, () => {
-    const bright = random() < 0.1
-    return {
-      x: random(),
-      y: random(),
-      r: bright ? 0.9 + random() * 0.4 : 0.45 + random() * 0.35,
-      a: bright ? 0.6 + random() * 0.3 : 0.22 + random() * 0.28,
-    }
-  })
-
-  const draw = (): void => {
-    const rgb = getComputedStyle(document.documentElement).getPropertyValue('--star').trim().replace(/\s+/g, ', ')
-    const gain = Number(getComputedStyle(document.documentElement).getPropertyValue('--star-a')) || 1
-    const dpr = window.devicePixelRatio || 1
-    const { innerWidth: w, innerHeight: h } = window
-    canvas.width = Math.round(w * dpr)
-    canvas.height = Math.round(h * dpr)
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    ctx.clearRect(0, 0, w, h)
-    for (const s of stars) {
-      ctx.fillStyle = `rgba(${rgb}, ${s.a * gain})`
-      ctx.beginPath()
-      ctx.arc(s.x * w, s.y * h, s.r, 0, Math.PI * 2)
-      ctx.fill()
-    }
-  }
-
-  let frame = 0
-  window.addEventListener('resize', () => {
-    cancelAnimationFrame(frame)
-    frame = requestAnimationFrame(draw)
-  }, { passive: true })
-  window.addEventListener('themechange', draw)
-  draw()
-}
-
 initTheme()
-initNav()
-initMobileMenu()
-initReveal()
-initStars()
+initNavDock()
 initGaze()

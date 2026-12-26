@@ -6,9 +6,12 @@
     "dev": "vite",
     "check:copy": "node scripts/check-copy.mjs",
     "build": "tsc && npm run check:copy && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:e2e": "playwright test",
+    "test": "npm run build && npm run test:e2e"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "typescript": "5.9.3",
     "vite": "8.4.2"
   },
