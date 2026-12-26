@@ -137,6 +137,11 @@ test.describe('theme toggle, persistence, and CSS theme reaction', () => {
 
     const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor)
     const darkStarFill = await page.locator('.starfield').evaluate((el) => getComputedStyle(el).fill)
+    const darkFooterInnerBg = await page.evaluate(() => {
+      const inner = document.querySelector('.footer-inner')
+      if (!inner) throw new Error('.footer-inner missing')
+      return getComputedStyle(inner).backgroundColor
+    })
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
     expect(darkStarFill).toBe('rgb(255, 255, 255)')
 
@@ -155,12 +160,24 @@ test.describe('theme toggle, persistence, and CSS theme reaction', () => {
     const themeColor = await page.locator('meta[name="theme-color"]').getAttribute('content')
     expect(themeColor).toBe(lightBg)
 
-    const footerBg = await page.evaluate(() => {
+    const footerBgs = await page.evaluate(() => {
       const footer = document.querySelector('footer')
-      if (!footer) throw new Error('footer missing')
-      return getComputedStyle(footer).backgroundColor
+      const moon = document.querySelector('.moon')
+      const moonSurface = document.querySelector('.moon-surface')
+      const inner = document.querySelector('.footer-inner')
+      if (!footer || !moon || !moonSurface || !inner) throw new Error('footer elements missing')
+      return {
+        footer: getComputedStyle(footer).backgroundColor,
+        moon: getComputedStyle(moon).backgroundColor,
+        moonSurface: getComputedStyle(moonSurface).backgroundColor,
+        inner: getComputedStyle(inner).backgroundColor,
+      }
     })
-    const rgb = footerBg.match(/\d+/g)?.map(Number) ?? []
+    expect(footerBgs.footer).toBe('rgba(0, 0, 0, 0)')
+    expect(footerBgs.moon).toBe('rgba(0, 0, 0, 0)')
+    expect(footerBgs.inner).toBe(darkFooterInnerBg)
+    expect(footerBgs.moonSurface).toBe(darkFooterInnerBg)
+    const rgb = footerBgs.inner.match(/\d+/g)?.map(Number) ?? []
     expect(rgb.length).toBeGreaterThanOrEqual(3)
     expect(Math.max(rgb[0], rgb[1], rgb[2])).toBeLessThan(40)
 
