@@ -30,6 +30,43 @@ function initTheme(): void {
   })
 }
 
+function initNavCurrent(): void {
+  const navLinks = Array.from(document.querySelectorAll<HTMLAnchorElement>('#nav-links .nav-link'))
+  const sections = Array.from(document.querySelectorAll<HTMLElement>('section[id]'))
+  if (!navLinks.length || !sections.length) return
+
+  const lastId = sections[sections.length - 1].id
+  let currentId: string | undefined
+
+  const render = (activeId: string): void => {
+    if (activeId === currentId) return
+    currentId = activeId
+    for (const link of navLinks) {
+      if (link.getAttribute('href') === `#${activeId}`) link.setAttribute('aria-current', 'location')
+      else link.removeAttribute('aria-current')
+    }
+  }
+
+  const sync = (): void => {
+    const atEnd = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 3
+    if (atEnd) {
+      render(lastId)
+      return
+    }
+    let activeId = sections[0].id
+    const midY = window.innerHeight * 0.5
+    for (const section of sections) {
+      if (section.getBoundingClientRect().top <= midY) activeId = section.id
+    }
+    render(activeId)
+  }
+
+  const observer = new IntersectionObserver(sync, { rootMargin: '-50% 0px -50% 0px', threshold: 0 })
+  sections.forEach((section) => observer.observe(section))
+  window.addEventListener('scroll', sync, { passive: true })
+  sync()
+}
+
 function initNavDock(): void {
   const nav = document.querySelector<HTMLElement>('#site-nav')
   const skills = document.querySelector<HTMLElement>('#skills')
@@ -92,5 +129,6 @@ function initGaze(): void {
 }
 
 initTheme()
+initNavCurrent()
 initNavDock()
 initGaze()

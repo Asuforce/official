@@ -214,14 +214,18 @@ test.describe('navigation docking and active section highlight', () => {
       await expect
         .poll(async () =>
           page.locator('#nav-links .nav-link').evaluateAll(
-            (links, color) =>
-              links
+            (links, color) => ({
+              byColor: links
                 .filter((el) => getComputedStyle(el).color === color)
                 .map((el) => el.getAttribute('href')),
+              byAria: links
+                .filter((el) => el.getAttribute('aria-current') === 'location')
+                .map((el) => el.getAttribute('href')),
+            }),
             activeColor,
           ),
         )
-        .toEqual([expectedHref])
+        .toEqual({ byColor: [expectedHref], byAria: [expectedHref] })
     }
 
     await assertActiveLink('#about')
@@ -402,12 +406,27 @@ test.describe('ghost choreography, moon landing, gaze, and rule reveal', () => {
     expect(rightX).toBeGreaterThan(leftX + 2)
   })
 
-  test('reduced motion disables pupil pointer tracking', async ({ page }) => {
+  test('reduced motion switches ghost pose and lands without motion or pupil tracking', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto('/')
     await scrollSectionToMidpoint(page, 'skills')
 
+    // Ghost switches to side lane posture without interpolation
+    await expect
+      .poll(async () =>
+        page.locator('.ghost-follow').evaluate((el) => ({
+          opacity: parseFloat(getComputedStyle(el).opacity),
+          left: el.getBoundingClientRect().left,
+        })),
+      )
+      .toEqual({
+        opacity: expect.closeTo(1, 1),
+        left: expect.any(Number),
+      })
+    expect((await page.locator('.ghost-follow').boundingBox())!.x).toBeGreaterThan(1440 * 0.75)
+
+    // Pupil pointer tracking stays disabled
     const getPupilCenterX = () =>
       page.locator('.ghost-pupil').evaluate((el) => {
         const r = el.getBoundingClientRect()
@@ -423,5 +442,16 @@ test.describe('ghost choreography, moon landing, gaze, and rule reveal', () => {
     const rightX = await getPupilCenterX()
 
     expect(Math.abs(rightX - leftX)).toBeLessThan(0.5)
+
+    // Ghost still lands on the moon and shows the landing mark without bounce/ring animation
+    await scrollToBottom(page)
+    await expect.poll(async () => (await getGhostLandingMetrics(page)).diff).toBeLessThan(12)
+    await expect.poll(async () => (await getGhostLandingMetrics(page)).markOpacity).toBeGreaterThan(0.8)
+
+    const animations = await page.evaluate(() => ({
+      squash: getComputedStyle(document.querySelector('.ghost-follow svg')!).animationName,
+      ring: getComputedStyle(document.querySelector('.moon-ring')!).animationName,
+    }))
+    expect(animations).toEqual({ squash: 'none', ring: 'none' })
   })
 })
