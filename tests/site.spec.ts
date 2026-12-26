@@ -16,10 +16,26 @@ async function scrollSectionToMidpoint(page: Page, id: string): Promise<void> {
   }, id)
 }
 
-async function scrollToBottom(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' })
-  })
+async function scrollToBottom(page: Page, offsetFromBottom = 0): Promise<void> {
+  await page.evaluate((offset) => {
+    const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight)
+    window.scrollTo({ top: Math.max(0, maxScroll - offset), behavior: 'instant' })
+  }, offsetFromBottom)
+}
+
+async function waitFrames(page: Page, count = 2): Promise<void> {
+  await page.evaluate(
+    (frames) =>
+      new Promise<void>((resolve) => {
+        let remaining = frames
+        const step = () => {
+          if (--remaining <= 0) resolve()
+          else requestAnimationFrame(step)
+        }
+        requestAnimationFrame(step)
+      }),
+    count,
+  )
 }
 
 async function getCssColor(page: Page, value: string): Promise<string> {
@@ -56,6 +72,11 @@ async function getGhostLandingMetrics(page: Page) {
       markOpacity: parseFloat(markStyle.opacity),
     }
   })
+}
+
+function parseScaleX(transform: string): number {
+  const match = transform.match(/^matrix\(([^,]+),/)
+  return match ? parseFloat(match[1]) : NaN
 }
 
 test.describe('layout and asset health', () => {
@@ -271,25 +292,41 @@ test.describe('navigation docking and active section highlight', () => {
 
     const getActiveHrefs = () =>
       page.locator('#nav-links .nav-link').evaluateAll(
-        (links, color) =>
-          links
+        (links, color) => ({
+          byColor: links
             .filter((el) => getComputedStyle(el).color === color)
             .map((el) => el.getAttribute('href')),
+          byAria: links
+            .filter((el) => el.getAttribute('aria-current') === 'location')
+            .map((el) => el.getAttribute('href')),
+        }),
         activeColor,
       )
 
-    await expect.poll(getActiveHrefs).toEqual(['#about'])
+    await expect.poll(getActiveHrefs).toEqual({ byColor: ['#about'], byAria: ['#about'] })
 
     await scrollSectionToMidpoint(page, 'works')
-    await expect.poll(getActiveHrefs).toEqual(['#works'])
+    await expect.poll(getActiveHrefs).toEqual({ byColor: ['#works'], byAria: ['#works'] })
 
     await scrollToBottom(page)
-    await expect.poll(getActiveHrefs).toEqual(['#links'])
+    await expect.poll(getActiveHrefs).toEqual({ byColor: ['#links'], byAria: ['#links'] })
   })
 })
 
 test.describe('ghost choreography, moon landing, gaze, and rule reveal', () => {
-  test('ghost transitions across hero, side lane, and lands accurately on the moon (desktop)', async ({ page }) => {
+  test('keeps About pose and active nav at top on tall viewports (1440x1400)', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 1400 })
+    await page.goto('/')
+
+    await expect(page.locator('#nav-links .nav-link[href="#about"]')).toHaveAttribute('aria-current', 'location')
+    await expect
+      .poll(async () =>
+        page.locator('.ghost-follow').evaluate((el) => parseFloat(getComputedStyle(el).opacity)),
+      )
+      .toBeCloseTo(0.2, 2)
+  })
+
+  test('ghost transitions across hero, side lane, and lands at page bottom without early completion (desktop)', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto('/')
 
@@ -315,13 +352,22 @@ test.describe('ghost choreography, moon landing, gaze, and rule reveal', () => {
     const sideBox = await page.locator('.ghost-follow').boundingBox()
     expect(sideBox!.x).toBeGreaterThan(1440 * 0.75)
 
-    // Rule reveal reaches full scale once in view
-    const ruleMatrix = await page
+    // Rule reveal runs via scroll-driven animation and reaches full scale once in view
+    const ruleState = await page
       .locator('#works .entry.row')
       .first()
-      .evaluate((el) => getComputedStyle(el, '::before').transform)
-    expect(ruleMatrix === 'none' || ruleMatrix.startsWith('matrix(1,')).toBe(true)
+      .evaluate((el) => {
+        const s = getComputedStyle(el, '::before')
+        return { animationName: s.animationName, transform: s.transform }
+      })
+    expect(ruleState.animationName).toBe('rule-reveal')
+    expect(parseScaleX(ruleState.transform)).toBeCloseTo(1, 2)
 
+    // 160px before page bottom (.moon visible, .footer-inner not fully entered): landing mark has not fired yet
+    await scrollToBottom(page, 160)
+    await expect.poll(async () => (await getGhostLandingMetrics(page)).markOpacity).toBeLessThan(0.2)
+
+    // At page bottom: ghost lands accurately on the moon and landing mark appears
     await scrollToBottom(page)
     await expect
       .poll(async () => (await getGhostLandingMetrics(page)).diff, { timeout: 3500 })
@@ -336,21 +382,25 @@ test.describe('ghost choreography, moon landing, gaze, and rule reveal', () => {
     expect(landed.ghostZIndex).toBeGreaterThanOrEqual(3)
 
     // Gaze stops moving the pupils once landed on the moon
-    const getPupilCenterX = () =>
-      page.locator('.ghost-pupil').evaluate((el) => {
-        const r = el.getBoundingClientRect()
-        return r.left + r.width / 2
-      })
+    await expect
+      .poll(() =>
+        page.locator('.ghost-follow').evaluate((el) => parseFloat(getComputedStyle(el).getPropertyValue('--gaze-scale'))),
+      )
+      .toBe(0)
+
+    const getPupilTransform = () =>
+      page.locator('.ghost-pupil').evaluate((el) => getComputedStyle(el).transform)
+
+    // Wait for the pupil transition to settle at the landed pose (px: 0, py: 3)
+    await expect.poll(getPupilTransform).toBe('matrix(1, 0, 0, 1, 0, 3)')
 
     await page.mouse.move(100, 450)
-    await page.waitForTimeout(450)
-    const landedLeftX = await getPupilCenterX()
+    await waitFrames(page, 4)
+    expect(await getPupilTransform()).toBe('matrix(1, 0, 0, 1, 0, 3)')
 
     await page.mouse.move(1430, 450)
-    await page.waitForTimeout(450)
-    const landedRightX = await getPupilCenterX()
-
-    expect(Math.abs(landedRightX - landedLeftX)).toBeLessThan(0.5)
+    await waitFrames(page, 4)
+    expect(await getPupilTransform()).toBe('matrix(1, 0, 0, 1, 0, 3)')
   })
 
   test('ghost lands accurately on the moon on tablet and mobile', async ({ page }) => {
@@ -360,8 +410,11 @@ test.describe('ghost choreography, moon landing, gaze, and rule reveal', () => {
     ]) {
       await page.setViewportSize(vp)
       await page.goto('/')
-      await scrollToBottom(page)
 
+      await scrollToBottom(page, 160)
+      await expect.poll(async () => (await getGhostLandingMetrics(page)).markOpacity).toBeLessThan(0.2)
+
+      await scrollToBottom(page)
       await expect
         .poll(async () => (await getGhostLandingMetrics(page)).diff, { timeout: 3500 })
         .toBeLessThan(12)
@@ -396,21 +449,22 @@ test.describe('ghost choreography, moon landing, gaze, and rule reveal', () => {
       })
 
     await page.mouse.move(100, 450)
-    await page.waitForTimeout(450)
+    await expect
+      .poll(() =>
+        page.locator('.ghost-follow').evaluate((el) => parseFloat(getComputedStyle(el).getPropertyValue('--gx'))),
+      )
+      .toBeLessThan(-3)
     const leftX = await getPupilCenterX()
 
     await page.mouse.move(1430, 450)
-    await page.waitForTimeout(450)
-    const rightX = await getPupilCenterX()
-
-    expect(rightX).toBeGreaterThan(leftX + 2)
+    await expect.poll(getPupilCenterX, { timeout: 2000 }).toBeGreaterThan(leftX + 2)
   })
 
-  test('reduced motion switches ghost pose and lands without motion or pupil tracking', async ({ page }) => {
+  test('reduced motion switches ghost pose and lands without motion, rule animation, or pupil tracking', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto('/')
-    await scrollSectionToMidpoint(page, 'skills')
+    await scrollSectionToMidpoint(page, 'works')
 
     // Ghost switches to side lane posture without interpolation
     await expect
@@ -426,6 +480,16 @@ test.describe('ghost choreography, moon landing, gaze, and rule reveal', () => {
       })
     expect((await page.locator('.ghost-follow').boundingBox())!.x).toBeGreaterThan(1440 * 0.75)
 
+    // Rule reveal animation is disabled under reduced motion
+    const ruleState = await page
+      .locator('#works .entry.row')
+      .first()
+      .evaluate((el) => {
+        const s = getComputedStyle(el, '::before')
+        return { animationName: s.animationName, transform: s.transform }
+      })
+    expect(ruleState).toEqual({ animationName: 'none', transform: 'none' })
+
     // Pupil pointer tracking stays disabled
     const getPupilCenterX = () =>
       page.locator('.ghost-pupil').evaluate((el) => {
@@ -434,16 +498,14 @@ test.describe('ghost choreography, moon landing, gaze, and rule reveal', () => {
       })
 
     await page.mouse.move(100, 450)
-    await page.waitForTimeout(150)
+    await waitFrames(page, 4)
     const leftX = await getPupilCenterX()
 
     await page.mouse.move(1430, 450)
-    await page.waitForTimeout(150)
-    const rightX = await getPupilCenterX()
+    await waitFrames(page, 4)
+    await expect.poll(getPupilCenterX).toBeCloseTo(leftX, 1)
 
-    expect(Math.abs(rightX - leftX)).toBeLessThan(0.5)
-
-    // Ghost still lands on the moon and shows the landing mark without bounce/ring animation
+    // Ghost still lands on the moon at page bottom without bounce/ring animation
     await scrollToBottom(page)
     await expect.poll(async () => (await getGhostLandingMetrics(page)).diff).toBeLessThan(12)
     await expect.poll(async () => (await getGhostLandingMetrics(page)).markOpacity).toBeGreaterThan(0.8)
