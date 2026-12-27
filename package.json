@@ -11,10 +11,10 @@
     "test": "npm run build && npm run test:e2e"
   },
   "devDependencies": {
-    "@playwright/test": "^1.66.1",
-    "@types/node": "^26.6.12",
+    "@playwright/test": "1.66.1",
+    "@types/node": "26.6.12",
     "typescript": "5.9.3",
-    "vite": "8.4.2"
+    "vite": "8.4.6"
   },
   "dependencies": {
     "@asuforce/tintwork": "github:Asuforce/tintwork#v0.2.0"
