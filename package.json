@@ -6,17 +6,17 @@
   "scripts": {
     "dev": "vite",
     "check:copy": "node scripts/check-copy.mjs",
-    "build": "tsc && tsc -p tsconfig.test.json && npm run check:copy && vite build",
+    "build": "tsc && tsc -p tsconfig.test.json && npm run check:copy && cf build",
     "preview": "vite preview",
     "test:e2e": "playwright test",
     "test": "npm run build && npm run test:e2e",
     "deploy": "cf deploy"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "^2.0.0",
+    "@cloudflare/vite-plugin": "2.2.3",
     "@playwright/test": "1.66.1",
     "@types/node": "26.6.12",
-    "cf": "^1.4.0",
+    "cf": "1.4.0",
     "typescript": "5.9.3",
     "vite": "8.4.6"
   },
