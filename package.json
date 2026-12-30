@@ -2,17 +2,21 @@
   "name": "asuforce-official",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
   "scripts": {
     "dev": "vite",
     "check:copy": "node scripts/check-copy.mjs",
     "build": "tsc && tsc -p tsconfig.test.json && npm run check:copy && vite build",
     "preview": "vite preview",
     "test:e2e": "playwright test",
-    "test": "npm run build && npm run test:e2e"
+    "test": "npm run build && npm run test:e2e",
+    "deploy": "cf deploy"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.0",
     "@playwright/test": "1.66.1",
     "@types/node": "26.6.12",
+    "cf": "^1.4.0",
     "typescript": "5.9.3",
     "vite": "8.4.6"
   },
