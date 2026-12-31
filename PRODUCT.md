@@ -25,7 +25,7 @@ Shun Nishitsuji (@asuforce) の個人サイト (asuforce.com)。Software Enginee
 
 ## Operating Context
 
-- Vite と TypeScript で構築し、`dist/` を Cloudflare で配信している (wrangler の assets 設定、SPA 扱い)。
+- Vite と TypeScript で構築し、Cloudflare で配信している (`cloudflare.config.ts` の assets 設定、SPA 扱い)。
 - 計測は Cloudflare Web Analytics の自動セットアップ。Cookie は使わず、個人情報を収集しない。方針は `docs/cloudflare-analytics.md`。
 
 ## Capabilities and Constraints
