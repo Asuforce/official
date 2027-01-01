@@ -1,0 +1,37 @@
+name: Docs gate
+
+on:
+  workflow_call:
+    outputs:
+      docs_only:
+        description: Whether the changed paths are all allowlisted documentation
+        value: ${{ jobs.classify.outputs.docs_only }}
+
+permissions:
+  contents: read
+
+jobs:
+  classify:
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.diff.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check changed paths
+        id: diff
+        if: steps.checkout.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          # A changed classifier must never be able to skip its own checks.
+          git diff --quiet "$BASE_SHA" "$HEAD_SHA" -- \
+            .github/scripts/docs-only.sh .github/workflows/docs-gate.yml || exit 0
+          bash .github/scripts/docs-only.sh "$GITHUB_EVENT_NAME" "$BASE_SHA" "$HEAD_SHA" >> "$GITHUB_OUTPUT"
