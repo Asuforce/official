@@ -10,20 +10,34 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  docs_gate:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/docs-gate.yml
   build:
+    needs: docs_gate
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: needs.docs_gate.outputs.docs_only != 'true'
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        if: needs.docs_gate.outputs.docs_only != 'true'
         with:
           node-version: 22
           cache: npm
       - run: npm ci
+        if: needs.docs_gate.outputs.docs_only != 'true'
       - run: npx playwright install --with-deps chromium
+        if: needs.docs_gate.outputs.docs_only != 'true'
       - run: npm test
+        if: needs.docs_gate.outputs.docs_only != 'true'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() && failure() }}
         with:
           name: playwright-test-results
           path: test-results/
           if-no-files-found: ignore
+      - name: Skip checks for documentation changes
+        if: needs.docs_gate.outputs.docs_only == 'true'
+        run: echo "Only allowlisted documentation changed."
