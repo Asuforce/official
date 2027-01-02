@@ -12,6 +12,8 @@ permissions:
 
 jobs:
   classify:
+    # ハードな時間上限（ASU-113）。当たった場合は上限を上げる前に原因を調べること。
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
